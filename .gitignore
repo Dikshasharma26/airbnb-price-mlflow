@@ -1,0 +1,38 @@
+# ---- Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- virtual environments
+.venv/
+venv/
+env/
+
+# ---- Jupyter
+.ipynb_checkpoints/
+
+# ---- secrets (never commit AWS keys)
+.env
+.aws/
+*.pem
+
+# ---- datasets (the raw data lives in S3)
+data/raw/*
+data/processed/
+!data/raw/.gitkeep
+*.parquet
+
+# ---- MLflow tracking store and artifacts
+mlruns/
+mlartifacts/
+mlflow.db
+*.db
+
+# ---- OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp

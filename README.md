@@ -1,201 +1,258 @@
-﻿# Assignment #1 — ROI & Practical Social Media Analytics (20%)
+# 🏠 Predicting Airbnb Listing Prices with MLflow and AWS S3
 
-**Goal:** Analyze a multi-channel social media campaign using a realistic campaign dataset. Compute ROI in multiple ways, diagnose what drives conversions/revenue, and recommend how to allocate budget.
-
-**Covers:** LO-1 to LO-4 (Lectures 1–4). **Presentation:** Week 5.
+> **StayWise Data Science team.** This is a reproducible machine-learning pipeline that predicts the nightly price of New York City Airbnb listings. The raw data is stored in **AWS S3**, and every experiment is tracked and the best model registered in **MLflow**.
 
 ---
 
-## The scenario
-
-NorthStar Coffee, a Canadian direct-to-consumer (DTC) coffee brand, ran paid activity on six channels for 180 days. The CMO wants to know **where next month's budget should go**.
-
-The export is the raw one, straight out of the ad platforms — and **three things went wrong during those 180 days that nobody has told you about.** Part of your job is to find them.
-
-### Your data
-
-| File | Contents |
-|---|---|
-| `campaign_data.csv` | one row per channel per day: `date, channel, impressions, clicks, likes, shares, comments, conversions, cost, revenue` |
-| `channel_profiles.csv` | one row per channel: post counts, fan posts, mentions, followers, following, listed — the inputs for SME, SMI and SMP |
-
-### Business assumptions — use these exact numbers
-
-- **Gross margin = 62%.** Revenue is not profit. A channel returning $1.30 of revenue per $1 spent is *losing money*.
-- All figures are CAD.
-
-> **Note on the data:** some columns need type conversion before they are usable. `-1` in an engagement column is not a value — it is the ad platform's API error code for "could not retrieve". Treating it as a number is the commonest way to corrupt an engagement average.
+## 📌 Table of Contents
+1. [Project Overview](#-project-overview)
+2. [Objectives](#-objectives)
+3. [Dataset](#-dataset)
+4. [Workflow](#-workflow)
+5. [Repository Structure](#-repository-structure)
+6. [Setup Instructions](#-setup-instructions)
+7. [Execution Instructions](#-execution-instructions)
+8. [Data Cleaning & Preprocessing](#-data-cleaning--preprocessing)
+9. [Model Development](#-model-development)
+10. [Experiment Tracking with MLflow](#-experiment-tracking-with-mlflow)
+11. [Results](#-results)
+12. [MLflow UI Screenshots](#-mlflow-ui-screenshots)
+13. [Key Insights & Observations](#-key-insights--observations)
+14. [Future Improvements](#-future-improvements)
 
 ---
 
-## What to submit
+## 🔍 Project Overview
+Prices vary a lot across StayWise listings, even between similar properties. The business team wants a model that suggests a **competitive nightly price for a new listing** from its location, room type, reviews, availability and description.
 
-- **Report (PDF, 5–7 pages, or an equivalent Markdown file)** with figures/tables — **and the Key Findings Table below, filled in.**
-- **Jupyter Notebook** with code and brief commentary.
-- If you used your own data: include a **data dictionary** (1–2 paragraphs).
+The raw dataset (NYC Airbnb 2019, 48,895 listings) is noisy. It has missing values, extreme prices ($0 to $10,000), unrealistic minimum stays (up to 1,250 nights) and high-cardinality categorical fields. This project builds an end-to-end pipeline that:
+
+* reads the data **directly from S3** with `boto3` or `s3fs`
+* cleans it, handles outliers and engineers features
+* trains and compares **several regression models**
+* logs parameters, metrics, plots and models to **MLflow**
+* registers the best model in the **MLflow Model Registry** under the alias `@champion`
+
+## 🎯 Objectives
+| # | Objective | Where it is implemented |
+|---|-----------|-------------------------|
+| 1 | Retrieve the listings dataset from AWS S3 | `src/upload_to_s3.py`, `src/data_loader.py` |
+| 2 | End-to-end preprocessing: cleaning, feature engineering, outlier handling | `src/preprocessing.py`, `notebooks/01_eda.ipynb` |
+| 3 | Develop and compare multiple regression models | `src/train.py` |
+| 4 | Track all experiments in MLflow and register the best model | `src/train.py` |
+| 5 | Present the results in a documented repository | this README |
+
+## 📊 Dataset
+**Source:** `AB_NYC_2019.csv`, stored at `s3://<your-bucket>/airbnb/raw_data/listings.csv`
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `id`, `host_id` | int | listing and host identifiers (dropped) |
+| `name`, `host_name` | text | listing title (used for features) and host name (dropped, personal data) |
+| `neighbourhood_group` | categorical | borough: Manhattan, Brooklyn, Queens, Bronx, Staten Island |
+| `neighbourhood` | categorical | 221 neighbourhoods |
+| `latitude`, `longitude` | float | coordinates |
+| `room_type` | categorical | Entire home/apt, Private room, Shared room |
+| **`price`** | int | **target**: nightly price in USD |
+| `minimum_nights` | int | minimum stay |
+| `number_of_reviews`, `last_review`, `reviews_per_month` | int / date / float | review activity |
+| `calculated_host_listings_count` | int | number of listings the host has |
+| `availability_365` | int | days available per year |
+
+## 🔄 Workflow
+
+```mermaid
+flowchart LR
+    A[Local CSV] -->|upload_to_s3.py<br/>boto3| B[(AWS S3<br/>airbnb/raw_data/listings.csv)]
+    B -->|data_loader.py<br/>boto3 / s3fs| C[Raw DataFrame]
+    C --> D[clean_data<br/>dedupe · price outliers · caps · missing values]
+    D --> E[engineer_features<br/>distance · reviews · title keywords]
+    E --> F[Train/test split 80/20]
+    F --> G[sklearn Pipeline<br/>impute · scale · one-hot · model<br/>log-price target]
+    G --> H[[MLflow tracking<br/>params · metrics · artifacts · model]]
+    H --> I{Best test RMSE}
+    I --> J[(MLflow Model Registry<br/>airbnb-price-predictor @champion)]
+    J -->|predict.py| K[Price for new listings]
+```
+
+## 📁 Repository Structure
+```
+airbnb-price-mlflow/
+├── data/
+│   └── raw/.gitkeep            # local cache of the S3 file (git-ignored)
+├── images/                     # MLflow UI screenshots used in this README
+├── notebooks/
+│   └── 01_eda.ipynb            # S3 data access + exploratory data analysis
+├── reports/
+│   ├── model_comparison.csv    # metrics of every model (generated by train.py)
+│   └── model_comparison.png    # RMSE / R² comparison chart
+├── src/
+│   ├── config.py               # paths, S3, MLflow and modelling settings
+│   ├── upload_to_s3.py         # step 1: upload the raw CSV to S3
+│   ├── data_loader.py          # step 2: read the CSV from S3 (boto3 or s3fs)
+│   ├── preprocessing.py        # step 3: cleaning, outliers, feature engineering
+│   ├── train.py                # step 4: train, evaluate, MLflow tracking, registry
+│   └── predict.py              # step 5: load @champion model and price new listings
+├── .env.example                # template for bucket / region settings
+├── .gitignore
+├── requirements.txt
+└── README.md
+```
+
+## ⚙️ Setup Instructions
+
+### Prerequisites
+* Python 3.10 or newer
+* An AWS account with permission to create and read an S3 bucket
+* The AWS CLI (`pip install awscli` or the official installer)
+
+### 1. Clone the repository and create a virtual environment
+```bash
+git clone https://github.com/Dikshasharma26/airbnb-price-mlflow.git
+cd airbnb-price-mlflow
+
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 2. Configure AWS credentials
+Create an IAM user (or use your existing one) with S3 access, create an access key, then run:
+```bash
+aws configure
+# AWS Access Key ID:     <your key>
+# AWS Secret Access Key: <your secret>
+# Default region name:   us-east-1
+# Default output format: json
+```
+Credentials are stored in `~/.aws/credentials` and are **never committed** to the repository.
+
+### 3. Set the bucket name
+```bash
+cp .env.example .env        # Windows: copy .env.example .env
+```
+Edit `.env` and set `S3_BUCKET` to a globally unique name, for example `staywise-airbnb-<yourname>`.
+
+## ▶️ Execution Instructions
+Run every command from the **repository root**.
+
+| Step | Command | What it does |
+|------|---------|--------------|
+| 1 | `python -m src.upload_to_s3 --file path/to/AB_NYC_2019.csv --create-bucket` | creates the bucket if needed and uploads the raw file to `s3://<bucket>/airbnb/raw_data/listings.csv` |
+| 2 | `jupyter notebook notebooks/01_eda.ipynb` | reads the data from S3 and explores it |
+| 3 | `python -m src.train` | reads from S3, preprocesses, trains all models, logs them to MLflow and registers the best one |
+| 4 | `mlflow ui --backend-store-uri sqlite:///mlflow.db` | opens the MLflow UI at <http://127.0.0.1:5000> |
+| 5 | `python -m src.predict` | loads `models:/airbnb-price-predictor@champion` and prices three sample listings |
+
+Options: `python -m src.train --method s3fs` reads from S3 with s3fs instead of boto3. `python -m src.train --source local --data-path data/raw/listings.csv` runs offline.
+
+## 🧹 Data Cleaning & Preprocessing
+Implemented in `src/preprocessing.py` and explained in `notebooks/01_eda.ipynb`.
+
+| Issue found | Handling |
+|-------------|----------|
+| 11 listings priced at $0 | removed (price < $10 is treated as an error) |
+| Price outliers up to $10,000 | listings above the 99th percentile (**$799**) removed (474 rows) |
+| `minimum_nights` up to 1,250 | capped at 365 and log-transformed |
+| 10,052 missing `last_review` / `reviews_per_month` | missing exactly when a listing has 0 reviews, so they are filled with 0 / "no review" and flagged with `has_reviews` |
+| 16 missing `name`, 21 missing `host_name` | empty-string title; `host_name` dropped |
+| Identifiers and personal data | `id`, `host_id` and `host_name` dropped |
+| Skewed target | models are trained on `log1p(price)` and predictions are converted back to dollars |
+| 221 neighbourhoods | one-hot encoded; neighbourhoods with fewer than 30 listings are grouped as *infrequent* (unseen ones map there too) |
+
+**After cleaning:** 48,410 listings (485 removed), split into 38,728 for training and 9,682 for testing (80/20, `random_state=42`).
+
+### Engineered features
+| Feature | Idea |
+|---------|------|
+| `dist_times_square_km` | haversine distance to Times Square (city-centre proxy) |
+| `days_since_last_review`, `has_reviews` | recency and activity of the listing |
+| `log_minimum_nights`, `log_number_of_reviews`, `log_host_listings` | reduce skew |
+| `is_multi_listing_host`, `is_unavailable` | professional hosts and inactive listings |
+| `bedrooms_in_name` | number of bedrooms extracted from the title ("2BR", "3 bedroom") |
+| `kw_luxury`, `kw_spacious`, `kw_cozy`, `kw_studio`, `kw_loft`, `kw_penthouse`, `kw_view`, `kw_private`, `kw_shared`, `kw_family` | title keywords used as a proxy for **amenities**, because the dataset has no amenities column |
+| `name_length`, `name_word_count` | effort put into the listing title |
+
+All steps after feature engineering (imputation → scaling → one-hot encoding → model) run inside **one scikit-learn `Pipeline`** wrapped in a `TransformedTargetRegressor`. The registered model therefore takes the feature table and returns a price in dollars.
+
+## 🤖 Model Development
+| Model | Why it is included |
+|-------|--------------------|
+| Linear Regression | simple, interpretable baseline |
+| Ridge Regression | regularised linear baseline (α = 10) |
+| Random Forest | non-linear bagging ensemble |
+| HistGradientBoosting | fast gradient boosting |
+| HistGradientBoosting (tuned) | deeper trees, lower learning rate, early stopping |
+| XGBoost | gradient boosting (runs when `xgboost` is installed) |
+
+**Evaluation metrics** (on the held-out test set, in dollars): RMSE (main selection metric), MAE, median absolute error, R² and RMSE on the log scale. Train metrics are logged too, to check for overfitting.
+
+## 📈 Experiment Tracking with MLflow
+`src/train.py` creates the experiment **`airbnb-price-prediction`** with a SQLite backend (`mlflow.db`), which the Model Registry needs. Each execution creates one **parent run** (`model_comparison_<timestamp>`) with a **nested child run per model**.
+
+| Logged item | Content |
+|-------------|---------|
+| **Parameters** | data source (S3 URI), split size, random state, outlier thresholds, target transform, all model hyperparameters |
+| **Metrics** | `test_rmse`, `test_mae`, `test_median_ae`, `test_r2`, `test_rmse_log`, the same for train, and `train_time_sec` |
+| **Artifacts** | predicted-vs-actual and residual plots, permutation feature importance (CSV + PNG), `metrics.json`, cleaning report, feature list, model comparison chart |
+| **Model** | full sklearn pipeline with an input/output **signature** and an input example |
+| **Dataset** | training data lineage linked to the S3 source (`mlflow.log_input`) |
+| **Tags** | model type, stage and data source |
+
+**Model Registry:** after all runs finish, the run with the lowest test RMSE is registered as **`airbnb-price-predictor`**. Its version gets the alias **`@champion`**, a description containing its metrics and the tags `model_type` and `validation_status=approved`.
+
+## 🏆 Results
+Test-set results (9,682 listings) from `reports/model_comparison.csv`:
+
+| Rank | Model | Test RMSE ($) | Test MAE ($) | Median AE ($) | Test R² | Train R² |
+|------|-------|--------------:|-------------:|--------------:|--------:|---------:|
+| 🥇 1 | **XGBoost** | **66.01** | **37.87** | **20.93** | **0.600** | 0.694 |
+| 2 | HistGradientBoosting (tuned) | 66.43 | 38.39 | 21.17 | 0.595 | 0.671 |
+| 3 | HistGradientBoosting | 67.13 | 38.60 | 21.25 | 0.586 | 0.630 |
+| 4 | Random Forest | 67.25 | 38.44 | 20.99 | 0.584 | 0.805 |
+| 5 | Linear Regression | 74.69 | 42.47 | 23.16 | 0.487 | 0.474 |
+| 6 | Ridge Regression | 74.73 | 42.49 | 23.19 | 0.487 | 0.474 |
+
+![Model comparison](reports/model_comparison.png)
+
+The **XGBoost** model had the lowest test RMSE and was registered as `airbnb-price-predictor` version 1 with the alias `@champion`.
+
+## 🖼️ MLflow UI Screenshots
+
+### Experiment runs
+![MLflow experiment runs](images/01_experiment_runs.png)
+
+### Comparing runs and metrics
+![MLflow run comparison](images/02_compare_runs.png)
+
+### Run details: parameters, metrics and artifacts
+![MLflow run details](images/03_run_details.png)
+
+### Logged artifacts (predicted vs actual plot)
+![MLflow artifacts](images/03b_artifacts.png)
+
+### Model Registry
+![MLflow model registry](images/04_model_registry.png)
+
+## 💡 Key Insights & Observations
+1. **Room type is the strongest price driver.** It ranked first in permutation importance for every model; shuffling it lowers the boosting models' R² by about 0.43, far more than any other feature. Entire homes have a median price of $160, against $70 for private rooms and $45 for shared rooms.
+2. **Location is the second driver.** Distance to Times Square (Spearman ρ = −0.46 with price) and longitude rank next. Manhattan's median price ($149) is about 1.7× Brooklyn's ($90) and more than double the Bronx's ($65).
+3. **The listing title holds useful information.** With no amenities column, bedrooms parsed from the title ranked 4th in importance: the median price rises from $150 for 1BR to $189 for 2BR and $240 for 3BR. Titles with *luxury* (median $184) or *penthouse/terrace* ($179) are priced well above *cozy* ($85) or *shared* ($50).
+4. **Tree ensembles beat linear models clearly.** XGBoost cuts RMSE from $74.69 (linear regression) to $66.01, about 12% lower, and lifts R² from 0.49 to 0.60. Price depends on interactions, such as room type × neighbourhood, that a linear model cannot capture.
+5. **Random Forest overfits the most** (train R² 0.81 vs test 0.58). The boosting models keep a much smaller train-test gap (XGBoost: 0.69 vs 0.60) while scoring best on test data, so they generalise better. XGBoost was also among the fastest to train (about 9 s).
+6. **Outlier handling and the log target matter.** Prices are highly skewed. Removing the top 1% and training on `log1p(price)` keeps a handful of $5,000+ listings from dominating the loss.
+7. **There is a ceiling on accuracy.** About 40% of the price variance remains unexplained, because the dataset lacks size (sq ft), amenities, photos, ratings and seasonality. The typical error (median absolute error ≈ $21) is fine for a *suggested price range*, but luxury listings are under-predicted.
+
+## 🚀 Future Improvements
+* Add richer features: amenities, square footage, review scores, photos and calendar or seasonal data.
+* Use hyperparameter search (Optuna) with every trial logged to MLflow.
+* Use target encoding or embeddings for neighbourhoods, and spatial clustering.
+* Serve the `@champion` model with `mlflow models serve` or as an AWS SageMaker or Lambda endpoint.
+* Store MLflow artifacts in S3 (`--default-artifact-root s3://...`) for team-wide access.
 
 ---
-
-## Key Findings Table — required, put this in your report
-
-Fill every cell. This is how your numbers are checked, and it is the first thing that will be looked at.
-
-| # | Finding | Your answer |
-|---|---|---|
-| 1 | Rows before cleaning → after cleaning | |
-| 2 | Duplicate rows removed | |
-| 3 | Rows with impossible values (and what made them impossible) | |
-| 4 | Total cost / total revenue (CAD) | |
-| 5 | Overall ROI on **revenue** (%) | |
-| 6 | Overall ROI on **gross profit** (%) | |
-| 7 | Best channel by revenue ROI / worst channel by revenue ROI | |
-| 8 | How many of the 6 channels **lose money on gross profit** (your Task 2 table: all cleaned rows, before removing bot or outage days) | |
-| 9 | Channel with the highest engagement per dollar | |
-| 10 | Channel with the highest SMP followers-to-following ratio | |
-| 11 | Channel with the **lowest** followers-to-following ratio, and its follower growth % | |
-| 12 | **Bot-traffic channel** and roughly when it starts | |
-| 13 | **Tracking-outage channel**, when it starts, and your estimate of the revenue it hid | |
-| 14 | **Promotion** start date | |
-| 15 | Channel you recommend **increasing** / **decreasing** | |
-| 16 | How many channels are still profitable if gross margin were **45%** instead of 62% | |
-
----
-
-## Suggested Report Structure (5–7 pages)
-
-Clear and concise, aimed at a technical but non-specialist audience (e.g., a marketing manager).
-
-1. **Introduction** – Dataset description and objectives.
-2. **Data Preparation** – Cleaning steps, type conversions, rate features (CTR, CPC, CR), outlier handling.
-3. **ROI Analysis** – Traditional, gross-profit, engagement-based and attribution ROI; the SME/SMI/SMP value metrics; charts and interpretation.
-4. **Diagnostic: what went wrong during the campaign** – the three findings, your evidence for each, and what each one does to your ROI table.
-5. **Descriptive & Diagnostic** – Key stats, correlation, discussion of drivers.
-6. **Prescriptive Recommendation** – Suggested budget allocation with justification, plus a sensitivity check.
-7. **Infrastructure, Monitoring & Ethics** – Tools/workflow, one monitoring signal, one ethical/privacy risk and mitigation.
-8. **Conclusion** – Key findings and recommendations in plain language.
-
----
-
-## Tasks
-
-### 1) Data Cleaning and Preparation
-
-- Consider whether **any columns need type conversion** (e.g., converting a `date` column to datetime, or ensuring numeric fields are truly numeric). Check the channel names too.
-- Handle **duplicate rows** and **physically impossible rows** (can clicks exceed impressions?). Report how many of each you removed.
-- Decide what to do with **missing engagement values** and with `-1`. **Justify your choice** — and say what the alternative would have changed.
-- Create **rate-based features** (choose at least two):
-  - Click-Through Rate (CTR) = clicks / impressions
-  - Cost Per Click (CPC) = cost / clicks
-  - Conversion Rate (CR) = conversions / clicks
-- Check for **outliers** (boxplots or z-scores). Briefly justify whether you remove, winsorize, or keep them.
-
-### 2) ROI Analysis
-
-- Compute ROI **four** ways:
-  - **Traditional ROI:** (Revenue − Cost) / Cost × 100%
-  - **Gross-profit ROI:** same formula, but the gain is Revenue × 0.62. **This is the number the CFO cares about.**
-  - **Engagement-based ROI:** use `engagement = likes + 2×shares + 3×comments`, then engagement / cost per channel.
-  - **Channel Attribution ROI:** set reasonable weights per channel and estimate ROI under this weighting. Explain your weights.
-- **Value metrics (Lecture 2)** — from `channel_profiles.csv`, per channel:
-
-  | Metric | Type | Formula |
-  |---|---|---|
-  | Reply % | SME | `brand_replies / (brand_posts + brand_replies + brand_reposts) × 100` |
-  | User mentions per post | SME | `user_mentions_total / brand_posts` |
-  | Fan-to-brand content ratio | SME | `fan_posts / brand_posts` |
-  | Favorited proportion | SMI | `posts_favorited / brand_posts` |
-  | Brand mentions per fan post | SMI | `brand_mentions_total / fan_posts` |
-  | Follower growth % | SMP | `followers_end / followers_start − 1` |
-  | Followers-to-following ratio | SMP | `followers_end / following` |
-  | Listed per 1,000 followers | SMP | `listed / followers_end × 1000` |
-
-- Visualize ROI by channel (bar chart) and trend over time (line chart).
-- **Discuss:** your revenue ranking, your gross-profit ranking, your engagement ranking and your influence ranking will **not** agree. Using the V2F / V2C categories from Lecture 2, say which of these is tangible value to the firm and which is not — and which one you put in front of the CFO.
-
-### 3) Descriptive & Diagnostic Analytics
-
-Lecture 3 separates **descriptive** (what happened) from **diagnostic** (why). This task is both.
-
-- Descriptive summaries (by channel and overall) for **impressions, clicks, conversions, cost, revenue**.
-- Correlation matrix **using numeric columns only**. Note which engagement columns move together and what that means for interpreting them.
-- **Find the three things that went wrong.** None of them are labelled:
-  - **(a) A channel receiving bot traffic.** A click farm sends clicks and likes but never buys. Look for a channel whose **CTR jumps while its conversion rate collapses**. Either signal alone is weak; together they are hard to explain any other way.
-  - **(b) A channel whose conversion tracking broke.** It keeps spending but records **zero conversions and zero revenue for a long run of days**. Estimate the revenue that was earned but never recorded, and state your method.
-  - **(c) A company-wide promotion.** For about two weeks, **revenue and conversions rise on every channel at once** without a matching rise in spend.
-- For each: give your **evidence** (a chart or a number, not a hunch) and say what it does to the ROI you computed in Task 2. **One of them means a channel in your ROI table is being judged unfairly — say which, and by how much.**
-
-### 4) Predictive Analytics — **BONUS (up to +5 marks)**
-
-*This uses techniques covered after Lecture 4, so it is optional this time and marked as bonus.*
-
-- Build a simple model to predict conversions (LinearRegression or a tree-based regressor).
-- Use a **time-based** split (train on the earlier days), not a random one, and say why.
-- Evaluate with MAE or R². **Do not use `revenue` as a predictor** — revenue is conversions × order value, so including it leaks the answer.
-
-### 5) Prescriptive Recommendation
-
-- Recommend **how to allocate next month's budget across channels**, ranking by **gross-profit ROI computed on data that excludes the bot-traffic days and the tracking-outage days**.
-- Show a short table with your proposed allocation in dollars, adding up to the total spend of the **last 30 days** in the data.
-- The data shows **diminishing returns** — revenue per dollar falls as daily spend rises. Show this for one channel and say what it means for the *size* of your increase. "Increase channel X" is not a recommendation; "increase X by 20%, because past that revenue per dollar falls below Y" is.
-- **Name the channel whose raw numbers say "cut" but which you would keep**, and quantify what cutting it would have cost.
-- **Sensitivity:** re-run your recommendation with a 45% gross margin and with the promotion period excluded. Does it still hold? Say so plainly either way.
-
-### 6) Infrastructure & Monitoring (Short Discussion)
-
-- In 1–2 paragraphs, outline what **tools/data flows** you would set up to run this weekly: ingestion (APIs), storage, notebooks/jobs, BI dashboard.
-- Lecture 4 separates **social monitoring** from **social listening**. You found the tracking outage by eye, weeks after the revenue was gone. **Describe one automated check that would have caught it within a day** — what it measures, what threshold fires the alert, and what happens when it does: does the pipeline stop or continue, and who is told?
-
-### 7) Ethics/Privacy
-
-- Identify **one ethical or privacy risk** relevant to your data and propose **one mitigation**. Canadian context (PIPEDA) earns credit.
-
----
-
-## Justify your choices
-
-Several tasks above have more than one defensible answer. **You are marked on the reasoning, not on matching a model answer.** For each judgement call — missing values, outliers, the outage days, the bot days, your attribution weights — state in your report:
-
-1. what you chose,
-2. what you rejected,
-3. **a number showing how much the choice mattered**, and
-4. what your choice costs you.
-
-A statement with a number in it is worth roughly double one without. "I winsorized the outliers because they looked wrong" is weak. "I winsorized at the 99th percentile because the top 1% of days were single-day spikes, not sustained performance — keeping them raised one channel's CPC by 14% and dropped it a place in my ranking; winsorizing changed overall ROI by only 0.3 points" is strong. *(The numbers in this example are made up — do not look for them in the data.)*
-
----
-
-## Marking (20% of course)
-
-- ROI analysis & visualizations – **20%**
-- Descriptive/diagnostic analysis (including the three findings) – **20%**
-- Predictive model & evaluation → **reallocated: 10% data preparation + 10% justification of your choices** (Task 4 is bonus)
-- Prescriptive recommendation – **15%**
-- Report quality, presentation & discussion – **25%**
-- Bonus: predictive model – **up to +5%**
-
-**The Key Findings Table is checked first.** Correct numbers you cannot explain in the presentation score less than wrong numbers you can reason about.
-
----
-
-## Presentation
-
-You will present for about 10 minutes. **No slides needed** — talk through your report and answer questions. Expect to be asked:
-
-- Show me where you found the bot traffic. What made you sure it was not a real spike in interest?
-- A channel loses money in your raw gross-profit numbers. Is that really a channel you would cut?
-- Explain the gap between your revenue ROI and your gross-profit ROI to a marketing manager.
-- One channel grew followers fastest and has the lowest followers-to-following ratio. Is it popular?
-- If gross margin were 45% instead of 62%, how many channels would still be profitable?
-
----
-
-## Getting started
-
-- Use the **starter notebook**: `Assignment1_Starter.ipynb`.
-- Ensure `campaign_data.csv` and `channel_profiles.csv` are in the same folder.
-- Keep plots simple and readable. Label axes. Use consistent units.
-- Save your notebook as `Assignment1_YourName.ipynb` and export your report to PDF / Markdown.
-
-### Using your own dataset instead
-
-Still allowed, with instructor approval **before you start**. It must include `date`, `channel`, `impressions`, `clicks`, `likes`, `shares`, `comments`, `conversions`, `cost`, `revenue`, at least 500 rows, plus follower/post counts for the SME/SMI/SMP section. Note that the Key Findings Table cannot be awarded on your own data, so those marks are reassessed from your report — it has to be correspondingly stronger.
+**Author:** Diksha Sharma · Student ID c0965344 · Lambton College
